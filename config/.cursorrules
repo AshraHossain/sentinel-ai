@@ -1,0 +1,407 @@
+# SentinelAI Development Rules for AI-Assisted Coding
+
+## Project Overview
+SentinelAI is an enterprise AI security & governance platform. We're building:
+- An API gateway that intercepts AI requests
+- Prompt injection detection (rule + ML + LLM ensemble)
+- PII/sensitive data detection & masking
+- AI governance engine (RBAC/ABAC)
+- Agent security monitoring
+- Output filtering (toxicity, hallucination)
+- RAG security
+- Red team attack simulator
+
+Current Phase: Phase 1 Foundation (Core API + Database)
+
+## Code Style & Standards
+
+### Python
+- Language: Python 3.11+
+- Style: Black formatting (line length 100)
+- Imports: isort with black profile
+- Type Hints: Strict mypy checking (no Any except where necessary)
+- Docstrings: Google style (see docstring examples below)
+
+### Type Hints Requirements
+```python
+# Always include type hints on functions
+async def process_request(
+    request: Request,
+    user_id: str,
+    timeout: int = 30
+) -> dict[str, Any]:
+    """Process an incoming AI request."""
+    pass
+
+# Use strict types, not Any
+# ❌ BAD
+def detect(data: Any) -> Any:
+    pass
+
+# ✅ GOOD
+def detect(prompt: str) -> InjectionScore:
+    pass
+```
+
+### Async/Await
+- All I/O operations must be async
+- Use asyncio.to_thread() for CPU-bound work
+- Never use .run_sync_in_threadpool() on I/O
+
+```python
+# ✅ GOOD
+async def call_database(query: str) -> list[dict]:
+    async with pool.acquire() as conn:
+        return await conn.fetch(query)
+
+# CPU-bound work dispatched to threads
+risk_score = await asyncio.to_thread(detect_injection, prompt)
+```
+
+### Exception Handling
+- Define custom exceptions in errors.py
+- Always include exception type in except clauses
+- Log exceptions with full traceback
+
+```python
+# ✅ GOOD
+try:
+    await database.query(sql)
+except DatabaseError as e:
+    logger.error("database_error", error=e, sql=sql)
+    raise
+
+# ❌ BAD
+try:
+    await database.query(sql)
+except:
+    pass
+```
+
+## Architecture Principles
+
+### Clean Code
+- Keep functions focused (single responsibility)
+- Max function length: 50 lines
+- Prefer composition over inheritance
+- Avoid deeply nested code (max 3 levels)
+
+### Testing
+- Test coverage: > 85%
+- Unit tests for all new functions
+- Integration tests for API endpoints
+- Use pytest fixtures for common setup
+
+```python
+@pytest.mark.asyncio
+async def test_process_request_success(client, mocker):
+    """Test successful request processing."""
+    # Arrange
+    mock_detector = mocker.patch("src.detection.detect_injection")
+    mock_detector.return_value = InjectionScore(score=0.1)
+
+    # Act
+    response = await client.post("/api/v1/requests", json={...})
+
+    # Assert
+    assert response.status_code == 200
+    assert mock_detector.called
+```
+
+### Logging
+- Use structlog for all logging
+- Include context fields (request_id, user_id, etc.)
+- Log levels: DEBUG, INFO, WARNING, ERROR, CRITICAL
+- Never log passwords, API keys, or PII
+
+```python
+# ✅ GOOD
+logger.info(
+    "injection_detected",
+    request_id=request_id,
+    user_id=user_id,
+    risk_score=risk_score,
+    method="rule_based"
+)
+
+# ❌ BAD
+logger.info(f"User {api_key} detected injection")
+```
+
+### Database
+- Use SQLAlchemy ORM, not raw SQL
+- All schema changes through Alembic migrations
+- Foreign key constraints required
+- Indexes on frequently queried columns
+
+```python
+# ✅ GOOD
+class Request(Base):
+    __tablename__ = "requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id"), index=True)
+    risk_score: Mapped[float] = mapped_column(Numeric(4, 2))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+```
+
+### API Design
+- RESTful endpoints only
+- Consistent error responses
+- Proper HTTP status codes
+- Request validation with Pydantic
+
+```python
+# ✅ GOOD
+@app.post("/api/v1/requests")
+async def process_request(request: RequestSchema) -> ResponseSchema:
+    """Process an AI request through the security gateway."""
+    return ResponseSchema(...)
+
+# Response codes:
+# 200: Success
+# 400: Bad request (validation error)
+# 401: Unauthorized
+# 403: Forbidden
+# 429: Rate limited
+# 500: Server error
+```
+
+## Phase Progression
+
+### Phase 1: Foundation (Current)
+- ✅ Monorepo setup
+- ✅ FastAPI scaffold
+- ✅ PostgreSQL models
+- ✅ Docker/Compose
+- ✅ CI/CD pipeline
+- ⏳ Test framework
+- ⏳ Health checks
+
+**Do NOT implement in Phase 1:**
+- Prompt injection detection
+- PII detection
+- Governance policies
+- Agent monitoring
+- Output filtering
+- RAG security
+
+### Phase 2: Gateway (Upcoming)
+- API key authentication
+- Rate limiting
+- Token counting
+- Request/response logging
+- Session management
+- Metrics/tracing
+
+### Phase 3: Detection (After Phase 2)
+- Rule-based injection detection
+- ML-based classification
+- LLM-as-a-judge
+- Risk scoring
+- Benchmark dataset
+
+## File Organization
+
+```
+sentinel-ai/
+├── src/
+│   ├── main.py                 # FastAPI app factory
+│   ├── config.py               # Configuration management
+│   ├── errors.py               # Custom exceptions
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── database.py         # SQLAlchemy models
+│   │   └── schemas.py          # Pydantic request/response schemas
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── routes.py           # API endpoints
+│   │   └── middleware.py       # Middleware components
+│   ├── services/
+│   │   ├── __init__.py
+│   │   ├── auth.py             # Authentication
+│   │   ├── database.py         # Database operations
+│   │   └── detection.py        # Detection pipeline (Phase 2+)
+│   └── utils/
+│       ├── __init__.py
+│       ├── logging.py          # Logging setup
+│       └── validators.py       # Input validators
+├── tests/
+│   ├── conftest.py             # pytest fixtures
+│   ├── unit/                   # Unit tests
+│   ├── integration/            # Integration tests
+│   └── fixtures/               # Test data
+├── alembic/                    # Database migrations
+├── docker/                     # Docker configs
+├── .github/workflows/          # CI/CD
+├── docs/                       # Documentation
+├── pyproject.toml              # Project config & dependencies
+├── Dockerfile                  # Production image
+├── docker-compose.yml          # Local dev stack
+├── .env.example                # Environment template
+├── .pre-commit-config.yaml     # Pre-commit hooks
+├── .cursorrules                # This file
+└── README.md                   # Project overview
+```
+
+## Important Files & Their Purposes
+
+- **src/main.py** - FastAPI app creation, middleware, base routes
+- **src/config.py** - Settings, environment variables, secrets
+- **src/models/database.py** - SQLAlchemy ORM models
+- **src/models/schemas.py** - Pydantic request/response validation
+- **src/api/routes.py** - API endpoint definitions
+- **alembic/versions/** - Database schema migrations
+- **tests/conftest.py** - pytest fixtures and setup
+- **pyproject.toml** - Dependencies, tool config, project metadata
+
+## Common Tasks
+
+### Adding a New Endpoint
+1. Create request schema in src/models/schemas.py
+2. Create response schema in src/models/schemas.py
+3. Add endpoint function in src/api/routes.py
+4. Add tests in tests/unit/test_api.py
+5. Update API documentation
+
+### Adding a Database Model
+1. Define SQLAlchemy model in src/models/database.py
+2. Create Alembic migration: `alembic revision --autogenerate -m "Add new table"`
+3. Review migration in alembic/versions/
+4. Test migration locally
+5. Add tests for model queries
+
+### Adding a New Feature
+1. Create feature flag in .env.example
+2. Add feature check in src/config.py
+3. Implement feature behind feature flag
+4. Add comprehensive tests
+5. Update documentation
+
+## Code Review Checklist
+
+Before submitting PR, ensure:
+- [ ] Type hints on all functions (mypy strict)
+- [ ] Docstrings on all public functions
+- [ ] Tests added/updated (>85% coverage)
+- [ ] No hardcoded values (use config)
+- [ ] No logging of sensitive data
+- [ ] Black formatting applied
+- [ ] isort imports organized
+- [ ] All tests passing locally
+- [ ] No unnecessary dependencies added
+- [ ] Database migrations included (if applicable)
+- [ ] Error handling comprehensive
+- [ ] Async/await properly used
+
+## Security Best Practices
+
+- Never log API keys, passwords, or PII
+- Hash sensitive data before storing
+- Use environment variables for secrets (never git commit)
+- Validate and sanitize all inputs
+- Use parameterized queries (SQLAlchemy)
+- Implement rate limiting
+- CORS properly configured per environment
+- Security headers on all responses
+
+## Testing Best Practices
+
+```python
+# Use pytest fixtures
+@pytest.fixture
+async def client():
+    """FastAPI test client."""
+    app = create_app()
+    async with AsyncClient(app=app, base_url="http://test") as client:
+        yield client
+
+# Test naming: test_<function>_<condition>_<expected_result>
+async def test_process_request_with_injection_returns_blocked():
+    """Test that injection attempts are blocked."""
+    pass
+
+# Arrange-Act-Assert pattern
+async def test_api_endpoint(client, mocker):
+    # Arrange: setup test data
+    # Act: call function
+    # Assert: verify results
+    pass
+```
+
+## Debugging Tips
+
+- Set LOG_LEVEL=debug in .env for detailed logs
+- Use pytest -vv -s for verbose test output with print statements
+- Use pdb for interactive debugging: `import pdb; pdb.set_trace()`
+- Check database state: `docker-compose exec db psql -U sentinel -d sentinel`
+- Monitor logs: `docker-compose logs -f api`
+
+## When to Escalate
+
+- Security concerns: STOP and review
+- Performance issues: Profile before optimizing
+- Major architectural changes: Discuss first
+- Third-party dependencies: Check licenses (Apache 2.0 compatible)
+- Data schema changes: Plan migration strategy
+- Multi-day tasks: Break into smaller PRs
+
+## AI Assistant Instructions
+
+When using Claude/Cursor for development:
+
+1. **Always ask clarifying questions** about requirements
+2. **Provide context** about which phase we're in
+3. **Follow the architecture** patterns established
+4. **Write tests first** (TDD) for complex logic
+5. **Include docstrings** in all generated code
+6. **Type hint everything** (strict mode)
+7. **Log significant events** with structlog
+8. **Consider edge cases** and error handling
+9. **Review generated code** before committing
+10. **Ask for code review** before merging
+
+## References
+
+- [FastAPI Docs](https://fastapi.tiangolo.com/)
+- [SQLAlchemy 2.0](https://docs.sqlalchemy.org/20/)
+- [Pydantic V2](https://docs.pydantic.dev/latest/)
+- [Pytest Async](https://pytest-asyncio.readthedocs.io/)
+- [structlog](https://www.structlog.org/)
+- [Black Code Formatter](https://black.readthedocs.io/)
+- [MyPy Type Checking](https://mypy.readthedocs.io/)
+
+## Quick Commands
+
+```bash
+# Setup development environment
+poetry install
+pre-commit install
+
+# Run tests
+pytest
+pytest -v -s (verbose + show prints)
+pytest tests/unit (specific directory)
+
+# Code quality checks
+black src tests
+isort src tests
+flake8 src tests
+mypy src
+
+# Docker commands
+docker-compose up
+docker-compose logs -f api
+docker-compose exec api bash
+
+# Database migrations
+alembic revision --autogenerate -m "Description"
+alembic upgrade head
+alembic downgrade -1
+
+# Local development
+python -m uvicorn src.main:app --reload
+```
+
+Last Updated: 2026-05-22
+Maintained By: SentinelAI Architecture Team
