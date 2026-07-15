@@ -16,7 +16,7 @@ import os
 # Add src to path for imports
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from database import Base
+from src.database import Base, get_db
 
 
 # ============================================================================
@@ -64,7 +64,7 @@ async def db_session(db_engine):
 @pytest.fixture
 async def client(db_session):
     """Create an async HTTP test client for the FastAPI app."""
-    from main import create_app
+    from src.main import create_app
 
     app = create_app()
 
