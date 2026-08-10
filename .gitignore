@@ -50,3 +50,9 @@ Thumbs.db
 # Project
 .cache/
 *.log
+
+# Generated knowledge-graph output (graphify skill)
+graphify-out/
+
+# Scratch/session working notes (not repo documentation)
+Notes.md
