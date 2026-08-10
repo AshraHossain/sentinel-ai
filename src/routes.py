@@ -5,10 +5,16 @@ Defines all API endpoints with proper documentation.
 Uses Pydantic models for validation.
 """
 
-from fastapi import APIRouter, Depends, Header, Query
+import asyncio
+import time
 from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, Header, Query
+from sqlalchemy.ext.asyncio import AsyncSession
 import structlog
 
+from config import settings
+from database import get_db
 from schemas import (
     HealthResponse,
     DetailedHealthResponse,
@@ -19,6 +25,7 @@ from schemas import (
     APIKeyCreatedResponse,
     AIRequest,
     AIRequestResponse,
+    DetectionResult,
     ConfigResponse,
 )
 from auth import (
@@ -26,9 +33,12 @@ from auth import (
     verify_api_key,
     APIKeyGenerator,
 )
-from errors import InvalidAPIKeyError
+from errors import InvalidAPIKeyError, InjectionDetectedError
+from injection_detector import InjectionDetectionService
 
 logger = structlog.get_logger()
+
+_injection_service = InjectionDetectionService()
 
 # Create router
 router = APIRouter(prefix="/api/v1", tags=["SentinelAI Gateway"])
@@ -162,6 +172,7 @@ async def create_user(
 async def create_api_key(
     key_data: APIKeyCreate,
     authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db),
 ) -> APIKeyCreatedResponse:
     """
     Create a new API key for the authenticated user.
@@ -171,6 +182,7 @@ async def create_api_key(
     Args:
         key_data: API key creation details
         authorization: Authorization header
+        db: Database session (injected)
 
     Returns:
         APIKeyCreatedResponse: Created key with plain text (shown once!)
@@ -178,11 +190,10 @@ async def create_api_key(
     Raises:
         UnauthorizedError: If not authenticated
     """
-    # Verify API key
     api_key = await get_api_key_from_header(authorization)
 
     try:
-        await verify_api_key(api_key)
+        await verify_api_key(api_key, db)
     except InvalidAPIKeyError:
         logger.warning("invalid_api_key_provided")
         raise
@@ -255,60 +266,92 @@ async def process_ai_request(
     request: AIRequest,
     authorization: str = Header(...),
     x_request_id: str = Header(None),
+    db: AsyncSession = Depends(get_db),
 ) -> AIRequestResponse:
     """
     Process an AI request through the security gateway.
 
     The gateway will:
     1. Authenticate the request
-    2. Validate the prompt
-    3. Check rate limits
-    4. Detect injection attacks (Phase 3+)
-    5. Log the request
-    6. Return decision
+    2. Detect injection attacks (Phase 3)
+    3. Log the request
+    4. Return decision
 
     Args:
         request: AI request with prompt and parameters
         authorization: Authorization header with API key
         x_request_id: Optional request ID for tracing
+        db: Database session (injected)
 
     Returns:
         AIRequestResponse: Decision (allowed/blocked) with metadata
 
     Raises:
         UnauthorizedError: If API key is invalid
-        RateLimitError: If rate limit exceeded
         InjectionDetectedError: If injection attack detected
     """
-    # Verify API key
+    start = time.monotonic()
+
     api_key = await get_api_key_from_header(authorization)
 
     try:
-        user_id = await verify_api_key(api_key)
+        user_id = await verify_api_key(api_key, db)
     except InvalidAPIKeyError:
         logger.warning("request_rejected_invalid_key", x_request_id=x_request_id)
         raise
 
-    # TODO: Implement full request processing pipeline
-    # Phase 2: Rate limiting, token counting
     # Phase 3: Injection detection
-    # Phase 4: PII detection
-    # Phase 5+: Governance checks
+    risk_score = 0.0
+    detection: DetectionResult | None = None
+
+    if settings.feature_injection_detection:
+        result = await asyncio.to_thread(
+            _injection_service.detect,
+            request.prompt,
+            True,   # use_ml
+            False,  # use_llm (requires Anthropic API key)
+        )
+        risk_score = result.risk_score
+
+        if result.is_injection:
+            logger.warning(
+                "injection_detected",
+                user_id=user_id,
+                risk_score=risk_score,
+                injection_type=str(result.injection_type),
+                x_request_id=x_request_id,
+            )
+            raise InjectionDetectedError(
+                detail=f"Injection attack detected (risk_score={risk_score:.2f})"
+            )
+
+        detection = DetectionResult(
+            rule_score=result.risk_score if result.method == "rule-based" else None,
+            ml_score=result.risk_score if "ml" in result.method else None,
+            composite_score=risk_score,
+            decision="ALLOW",
+            reason=None,
+            detection_methods=[result.method],
+        )
+
+    processing_time_ms = (time.monotonic() - start) * 1000
 
     logger.info(
         "request_processed",
         user_id=user_id,
         prompt_length=len(request.prompt),
+        risk_score=risk_score,
+        processing_time_ms=round(processing_time_ms, 2),
         x_request_id=x_request_id,
     )
 
-    # Mock response (Phase 1)
     return AIRequestResponse(
         request_id=x_request_id or "req-123",
         status="allowed",
         tokens_used=len(request.prompt.split()),
-        processing_time_ms=45.5,
-        risk_score=0.1,  # Low risk
+        processing_time_ms=round(processing_time_ms, 2),
+        risk_score=risk_score,
+        detection=detection,
         timestamp=datetime.now(timezone.utc),
     )
 

@@ -10,6 +10,8 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Any
 import structlog
 from passlib.context import CryptContext
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from errors import InvalidAPIKeyError, UnauthorizedError
 
@@ -276,34 +278,66 @@ async def get_api_key_from_header(authorization: Optional[str] = None) -> str:
         raise InvalidAPIKeyError(detail="Invalid authorization header format")
 
 
-async def verify_api_key(api_key: str) -> str:
+async def verify_api_key(api_key: str, db: Optional[AsyncSession] = None) -> str:
     """
-    Verify API key and return user ID.
+    Verify API key against the database and return user ID.
 
-    In a real implementation, this would:
+    Steps:
     1. Extract key prefix from incoming key
-    2. Look up key in database by prefix
-    3. Verify hashed key matches
-    4. Check if key is active and not expired
-    5. Update last_used_at timestamp
+    2. Look up APIKey record by prefix
+    3. Verify bcrypt hash matches
+    4. Check key is active and not expired
+    5. Update last_used_at
 
     Args:
-        api_key: API key from request
+        api_key: Plain API key from request header
+        db: Async DB session (falls back to dev placeholder when None)
 
     Returns:
-        str: User ID
+        str: User ID associated with the key
 
     Raises:
-        InvalidAPIKeyError: If key is invalid
+        InvalidAPIKeyError: If key is invalid, expired, or not found
     """
-    # TODO: Implement actual key verification against database
-    # For now, accept any key and return a fake user_id
-
     if not api_key or len(api_key) < 10:
         logger.warning("invalid_api_key_format")
         raise InvalidAPIKeyError(detail="Invalid API key format")
 
-    logger.info("api_key_verified", key_prefix=api_key[:20])
+    if db is None:
+        logger.info("api_key_verified_no_db", key_prefix=api_key[:20])
+        return "user_default_dev"
 
-    # Placeholder: return user ID from key (in production, lookup in database)
-    return "user_default_dev"
+    # Import here to avoid circular imports at module load
+    from database import APIKey as APIKeyModel
+
+    try:
+        key_prefix = APIKeyGenerator.get_prefix(api_key)
+    except ValueError:
+        logger.warning("invalid_api_key_prefix")
+        raise InvalidAPIKeyError(detail="Invalid API key format")
+
+    result = await db.execute(
+        select(APIKeyModel).where(
+            APIKeyModel.key_prefix == key_prefix,
+            APIKeyModel.active.is_(True),
+        )
+    )
+    db_key = result.scalar_one_or_none()
+
+    if db_key is None:
+        logger.warning("api_key_not_found", key_prefix=key_prefix)
+        raise InvalidAPIKeyError(detail="Invalid API key")
+
+    if db_key.expires_at and db_key.expires_at < datetime.now(timezone.utc):
+        logger.warning("api_key_expired", key_prefix=key_prefix)
+        raise InvalidAPIKeyError(detail="API key has expired")
+
+    if not APIKeyGenerator.verify_key(api_key, db_key.key_hash):
+        logger.warning("api_key_hash_mismatch", key_prefix=key_prefix)
+        raise InvalidAPIKeyError(detail="Invalid API key")
+
+    db_key.last_used_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    logger.info("api_key_verified", key_prefix=key_prefix, user_id=db_key.user_id)
+    return db_key.user_id

@@ -9,10 +9,55 @@ Phase 1 Foundation Models:
 - AuditLog: Immutable audit trail
 """
 
+from typing import AsyncGenerator
+
 from sqlalchemy import String, Integer, DateTime, Boolean, Text, ForeignKey, JSON, Numeric
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from datetime import datetime, timezone
 import uuid
+
+
+def _make_async_url(url: str) -> str:
+    """Convert a sync postgres:// URL to asyncpg dialect if needed."""
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    return url
+
+
+def _create_engine():
+    from config import settings
+    return create_async_engine(
+        _make_async_url(settings.database_url),
+        pool_size=settings.database_pool_size,
+        max_overflow=settings.database_max_overflow,
+        pool_pre_ping=settings.database_pool_pre_ping,
+        echo=settings.database_echo,
+    )
+
+
+# Lazy engine so import doesn't fail when DATABASE_URL is unavailable (tests override get_db)
+_engine = None
+_session_factory = None
+
+
+def _get_session_factory():
+    global _engine, _session_factory
+    if _session_factory is None:
+        _engine = _create_engine()
+        _session_factory = async_sessionmaker(
+            _engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+        )
+    return _session_factory
+
+
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI dependency that yields an async DB session."""
+    factory = _get_session_factory()
+    async with factory() as session:
+        yield session
 
 
 class Base(DeclarativeBase):

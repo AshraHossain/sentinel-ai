@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     # ========================================================================
     # Feature Flags (Phase-based)
     # ========================================================================
-    feature_injection_detection: bool = False  # Phase 3
+    feature_injection_detection: bool = True  # Phase 3
     feature_pii_detection: bool = False  # Phase 4
     feature_governance: bool = False  # Phase 5
     feature_agent_monitoring: bool = False  # Phase 6
