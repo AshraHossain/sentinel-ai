@@ -10,13 +10,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy poetry files
-COPY pyproject.toml poetry.lock* ./
+# Copy uv project files
+COPY pyproject.toml uv.lock ./
 
-# Install poetry and dependencies
-RUN pip install --no-cache-dir poetry==1.7.0 && \
-    poetry config virtualenvs.in-project true && \
-    poetry install --no-interaction --no-ansi --only main
+# Install uv and dependencies (main deps only, no dev group)
+COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /bin/
+RUN uv sync --frozen --no-dev --no-install-project
 
 # Stage 2: Runtime
 FROM python:3.11-slim
